@@ -1,0 +1,8 @@
+*.env
+.env.*
+*.bak
+*.bak-*
+outputs/
+php/kshika_data/*.sqlite*
+php/images/
+__pycache__/
