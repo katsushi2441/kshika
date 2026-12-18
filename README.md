@@ -4,7 +4,8 @@
 診療科（歯科・小児歯科・矯正歯科・歯科口腔外科・小児矯正歯科）つき。都道府県・市区町村の一覧と、
 医院ごとのページを持つ。kghome（Kurage 障害者グループホームナビ）と同じ作り。
 
-- 公開予定: https://kurage.exbridge.jp/kshika.php/ （**まだ置いていない**）
+- 公開: https://kurage.exbridge.jp/kshika.php/ （2026-12-19）
+- kappstore: https://kappstore.exbridge.jp/app.php?id=57a78a88c6c3afa1 （「Kurage 歯科医院ナビ（住所→近くの歯科医院・診療時間と休診日つき・PHP1ファイル）」・税抜50,000円／税込55,000円。kkaigo・kghome と同じ値段）
 - 構成: **PHP 1ファイル + SQLite**（常駐サーバー・ポート不要）
 
 ## データと出典（必ず書く）
@@ -88,10 +89,46 @@ CC BY 4.0 と互換。商用利用可。条件は次のとおりで、画面の�
 - robots.txt に `sitemap.xml` と `sitemap-N.xml` を全部書いている。
 - noindex は付けない。canonical・OGP・JSON-LD（医院ページは `Dentist`＋`BreadcrumbList`、
   市区町村は `ItemList`）を出す。
-- 当社の計測（simpletrack）・partner-bar・ヘッダーの誘導・「エクスブリッジについて」・関連記事は、
-  kghome と同じく **kurage.exbridge.jp で動いているときだけ**出す（配布版を置いたサイトから当社へ通信しない）。
+- 当社の計測（simpletrack）・partner-bar・ヘッダーの誘導・医院ページの当社への案内・「エクスブリッジについて」・関連記事は、
+  **`php/kshika_ours.php` に分け、kurage.exbridge.jp で動いているときだけ読む**（kghome の kghome_ours.php と同じ考え方）。
+  配布 ZIP には入れない。配布版を置いたサイトから当社へ通信せず、当社の別の製品名も混ざらない。
+- canonical・サイトマップ・JSON-LD の URL は `kshika.php` 先頭の `$BASE` から作る（配布版はそこを書き換えれば済む）。
 - ヘッダーのマスコットは kghome などと同じ `kurage-mascot-cutout-300.webp`（縦横比そのまま）。
   公開先では `/images/` にあるものを読む。手元の確認用に `php/images/` に写しを置く（git には入れない）。
+
+## データの更新（手で行う・タイマーは無い）
+
+kkaigo・kghome・khoudei と同じく、**自動の更新は置いていない**（systemd のタイマーも kdeck のジョブも無い。2026-12-19 に
+`systemctl --user list-timers` と各 README で確認）。新しい時点が出たら手で作り直す。
+
+**厚生労働省の公開の間隔**: 医療情報ネットのオープンデータは **6月1日時点・12月1日時点の年2回**（配布ページにある時点は
+2024-08-01 / 2024-12-01 / 2025-06-01 / 2025-12-01 / 2026-06-01）。配布ページには「いつ載せるか」の記載は無い。
+ZIP の Last-Modified の実測では、時点から **2週間〜2か月ほど後**に載る（2024-12-01 → 12/27、2025-06-01 → 6/19、
+2025-12-01 → 12/12、2026-06-01 → 7/31）。2026-12-19 の時点で 2026-12-01 時点はまだ載っていない。
+だから **毎年 1月と 8月ごろに配布ページを見る**。
+
+```bash
+cd /home/kojima/work/kshika
+/usr/bin/python3 scripts/fetch.py               # 最新時点の2票 → /mnt/data/kshika/raw/<時点>/（落とし済みの時点は「済み」と出して落とし直さない）
+/usr/bin/python3 scripts/build_db.py            # → php/kshika_data/kshika.sqlite（座標の欠けは国土地理院で補う。キャッシュあり）
+/usr/bin/python3 scripts/make_store_image.py    # 画像に件数を入れていないので、普段は不要
+flock /tmp/claude-1000/s/762993518137/scratchpad/publish.lock /usr/bin/python3 scripts/deploy.py   # SQLite ごと heteml へ（FTPは1接続）
+```
+
+- 画面の件数・「◯年◯月◯日時点」・サイトマップの lastmod は SQLite の meta から出るので、PHP は直さなくてよい。
+- 置いたら、トップ・東京都のページ・医院ページを1つずつ開いて、時点の表示と件数が変わったことを本文で確かめる。
+- この README の「件数」の節と、`store/body.md`・`store/summary.txt` の数字を新しい件数に直し、
+  `scripts/make_zip.py` → `scripts/list_on_kappstore.py` で kappstore の配布物も差し替える（同じ名前なら上書き更新）。
+
+## kappstore の配布物
+
+```bash
+/usr/bin/python3 scripts/make_zip.py            # → outputs/kurage-shika-navi.zip（別製品の名前・当社の公開先だけの語があれば作らない）
+/usr/bin/python3 scripts/list_on_kappstore.py   # 台帳を退避 → 追加/更新 → ZIP・画像・台帳を1接続で送る
+```
+
+配布 ZIP の形（`kshika.php` と `kshika_data/`・`scripts/` が同じ階層）でも `fetch.py`・`build_db.py` が動くよう、
+`php/` が無いときは `data/raw/` に落として `kshika_data/` に書く。同梱の README・LICENSE は `php/README.md`・`php/LICENSE`。
 
 ## 作り直す
 

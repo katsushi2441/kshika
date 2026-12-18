@@ -6,3 +6,4 @@ outputs/
 php/kshika_data/*.sqlite*
 php/images/
 __pycache__/
+store/apps_*.json

@@ -28,8 +28,10 @@ $DATA_DIR = __DIR__ . '/kshika_data';
 $DB_PATH = $DATA_DIR . '/kshika.sqlite';
 $SELF = strtok($_SERVER['SCRIPT_NAME'], '?');           // 例: /kshika.php
 $GSI = 'https://msearch.gsi.go.jp/address-search/AddressSearch';
-$OGP = 'https://kurage.exbridge.jp/images/ogp/kshika.png';
-// ヘッダーのマスコット。kghome などと同じ画像（265×300）。縦横比を変えない（width は auto）
+// 置いたサイトの URL（canonical・サイトマップ・JSON-LD に使う）。ご自分のサイトに置くときはここを書き換える
+$BASE = 'https://kurage.exbridge.jp';
+$OGP = $BASE . '/images/ogp/kshika.png';
+// ヘッダーのマスコット（265×300）。縦横比を変えない（width は auto）
 $MASCOT = '/images/kurage-mascot-cutout-300.webp';
 $SPECS = array('歯科', '小児歯科', '矯正歯科', '歯科口腔外科', '小児矯正歯科');
 $DAYS = array('月', '火', '水', '木', '金', '土', '日', '祝');
@@ -49,7 +51,9 @@ try {
     http_response_code(500); echo 'データを読み込めませんでした'; exit;
 }
 $ASOF = $META['asof_label'];                 // 2026年6月1日時点
-$OURS = (($_SERVER['HTTP_HOST'] ?? '') === 'kurage.exbridge.jp');
+// 当社の公開先（kurage.exbridge.jp）でだけ、計測・当社への案内・会社概要を出す。中身は kshika_ours.php に分け、
+// 配布 ZIP には入れない（ファイルが無ければ何も出さない）。
+$OURS = (($_SERVER['HTTP_HOST'] ?? '') === 'kurage.exbridge.jp') && (bool)@include_once __DIR__ . '/kshika_ours.php';
 
 // ── 小さな道具 ─────────────────────────────────────────
 function h($s) { return htmlspecialchars((string)$s, ENT_QUOTES, 'UTF-8'); }
@@ -115,7 +119,7 @@ function hours_groups($c) {
     return $g;
 }
 
-/** 題名と説明文。kghome と同じ形にそろえる。
+/** 題名と説明文。
  *  ただし**電話番号はオープンデータに無い**ので、題名に「電話番号」と書かず、説明文も住所から始める
  *  （載っていない情報を題名で約束しない）。データに電話が入ったら、ここだけ直せば全ページに効く。 */
 function clinic_title($c) {
@@ -199,8 +203,8 @@ function split_address($addr) {
 
 // ── 画面の部品 ─────────────────────────────────────────
 function head_html($title, $desc, $canon, $ld_extra = null) {
-    global $SELF, $SITE, $OGP, $META, $ASOF, $OURS, $MASCOT, $path;
-    $base = 'https://kurage.exbridge.jp' . $SELF;
+    global $SELF, $SITE, $OGP, $BASE, $META, $ASOF, $OURS, $MASCOT, $path;
+    $base = $BASE . $SELF;
     echo '<!doctype html><html lang="ja"><head><meta charset="utf-8">';
     echo '<meta name="viewport" content="width=device-width,initial-scale=1">';
     echo '<title>' . h($title) . '</title>';
@@ -241,8 +245,8 @@ function head_html($title, $desc, $canon, $ld_extra = null) {
        . '.cols{columns:3 200px;column-gap:18px}.cols a{display:block;break-inside:avoid}'
        . 'footer{border-top:1px solid var(--line);padding:22px 0 40px;color:var(--mut);font-size:13px;background:#fff}ul.plain{margin:0;padding-left:20px}'
        . '</style>';
-    // 当社の計測は当社の公開先でだけ読む（配布版を置いたサイトから当社へ通信しない）
-    if ($OURS) echo '<script>(function(){var s=document.createElement("script");s.src="https://kurage.exbridge.jp/simpletrack.php?url="+encodeURIComponent(location.href)+"&ref="+encodeURIComponent(document.referrer);s.async=true;document.head.appendChild(s)})();</script>';
+    // 当社の計測は当社の公開先でだけ読む（中身は kshika_ours.php。配布版を置いたサイトから当社へ通信しない）
+    if ($OURS) { ks_ours_head(); }
     $graph = array(
         array('@type' => 'WebApplication', 'name' => $SITE, 'url' => $base . '/',
               'applicationCategory' => 'HealthApplication', 'operatingSystem' => 'Web', 'inLanguage' => 'ja',
@@ -260,50 +264,15 @@ function head_html($title, $desc, $canon, $ld_extra = null) {
         else { foreach ($ld_extra as $x) { $graph[] = $x; } }
     }
     echo '<script type="application/ld+json">' . json_encode(array('@context' => 'https://schema.org', '@graph' => $graph), JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES) . '</script>';
-    if ($OURS) echo '<script src="https://kurage.exbridge.jp/partner-bar.js" defer></script>';
+    if ($OURS) { ks_ours_partner_bar(); }
     echo '</head><body><header><div class="wrap"><div class="hrow">';
     echo '<a class="brand" href="' . h($SELF) . '/"><img src="' . h($MASCOT) . '" width="265" height="300" alt="Kurage のマスコット">' . h($SITE) . '</a>';
-    if ($OURS) {
-        $hr = 'kshika-head';
-        $op = preg_match('#^clinic/#', (string)$path) ? '#for-clinic'
-            : 'https://exbridge.jp/contact.php?subject=' . rawurlencode('歯科医院の掲載・ITの相談') . '&amp;ref=' . $hr . '-contact#form';
-        echo '<span class="hcta"><a class="hot"' . (strpos($op, 'contact.php') !== false ? ' rel="nofollow"' : '') . ' href="' . $op . '">医院の方へ</a>'
-           . '<a href="https://exbridge.jp/ai-it-komon.html?ref=' . $hr . '-komon">AI-IT顧問</a>'
-           . '<a href="https://kurage.exbridge.jp/reseller.html?ref=' . $hr . '-reseller">販売代理店募集</a></span>';
-    }
+    if ($OURS) { ks_ours_header_cta(); }
     echo '</div><nav class="menu">';
     foreach (array('/' => '住所から探す', '/prefs' => '都道府県から探す', '/about' => 'このサイトについて') as $u => $t) {
         echo '<a href="' . h($SELF . $u) . '">' . h($t) . '</a>';
     }
     echo '</nav></div></header><main><div class="wrap">';
-}
-
-// 「エクスブリッジについて」の欄（正本は kurage_web/exbridge-about.html。kghome と同じ文面）。
-// 当社のサイトで動いているときだけ出す。お客さまが自社に置いた版には、当社の会社概要を出さない。
-function exb_about_html() {
-    $host = strtolower(isset($_SERVER['HTTP_HOST']) ? (string)$_SERVER['HTTP_HOST'] : '');
-    $host = (string)preg_replace('/:\d+$/', '', $host);
-    if (strpos($host, 'www.') === 0) $host = substr($host, 4);
-    if (!in_array($host, array('kurage.exbridge.jp', 'proto.exbridge.jp', 'exbridge.jp'), true)) return '';
-    return <<<'EXB_ABOUT'
-<section class="exb-about" style="max-width:1080px;margin:32px auto 0;padding:18px 16px 8px;border-top:1px solid #d6dde3;font-size:13.5px;line-height:1.75;color:#33414d;background:transparent;box-sizing:border-box;text-align:left">
-  <h2 style="font-size:15px;line-height:1.5;margin:0 0 6px;color:#1f2d38;font-weight:700">エクスブリッジについて</h2>
-  <p style="margin:0 0 8px">このページは、名古屋のシステム開発会社・株式会社エクスブリッジが運営しています。AIを使って中小企業の業務システムを作り、保守契約・月額のシステム利用料・要件定義なしで使える買い切りの業務システムを <a href="https://kappstore.exbridge.jp/#ref=exb-about-kshika">Kurage App Store</a> で販売しています。</p>
-  <dl style="display:grid;grid-template-columns:auto 1fr;gap:2px 12px;margin:0 0 8px">
-    <dt style="font-weight:700">会社名</dt><dd style="margin:0">株式会社エクスブリッジ（EXBRIDGE, Inc.）</dd>
-    <dt style="font-weight:700">所在地</dt><dd style="margin:0">愛知県名古屋市瑞穂区内浜町34-9 305</dd>
-    <dt style="font-weight:700">設立</dt><dd style="margin:0">2004年4月</dd>
-    <dt style="font-weight:700">資本金</dt><dd style="margin:0">1億250万円</dd>
-    <dt style="font-weight:700">代表取締役</dt><dd style="margin:0">小嶋 篤</dd>
-    <dt style="font-weight:700">法人番号</dt><dd style="margin:0">4180001056508</dd>
-    <dt style="font-weight:700">事業</dt><dd style="margin:0">AIを使った業務システムの開発、Kurage App Store の運営、AI-IT顧問</dd>
-  </dl>
-  <p style="margin:0"><a href="https://exbridge.jp/profile.html#ref=exb-about-kshika">会社概要</a>　<a href="https://exbridge.jp/vibeblog/2026-11-03-exbridge-yameta-3tsu-hoshu-getsugaku-youken.html#ref=exb-about-kshika">エクスブリッジがやめた3つ</a>　<a href="https://exbridge.jp/ai-it-komon.html#ref=exb-about-kshika">AI-IT顧問</a>　<a href="https://exbridge.jp/contact.php#ref=exb-about-kshika">お問い合わせ</a></p>
-</section>
-<!-- xd-line -->
-<p style="max-width:1080px;margin:0 auto;padding:6px 16px 10px;font-size:13.5px;line-height:1.75;color:#33414d;box-sizing:border-box;text-align:left">エクスブリッジは、工具・計測機器の通販 <a href="https://www.exdirect.net/#ref=xd-line-kshika">X-Direct（エックスダイレクト）</a> も運営しています。</p>
-<!-- /xd-line -->
-EXB_ABOUT;
 }
 
 function foot_html() {
@@ -315,9 +284,9 @@ function foot_html() {
        . 'このサイトの表示は、上記のデータを株式会社エクスブリッジが加工して作成したもので、厚生労働省が作成・公表しているものではありません。<br>'
        . '医療情報ネットの内容は医療機関からの報告をもとにしており、最新でない場合や誤りを含む場合があります。受診の前に医院へご確認ください。'
        . '電話番号・予約の空き・料金はオープンデータに含まれないため、このサイトでは表示しません。</p>';
-    echo exb_about_html();
+    if ($OURS) { echo exb_about_html(); }
     echo '</div></footer>';
-    if ($OURS && @include_once __DIR__ . '/vibeblog_related.php') { echo vb_related(array('歯科', '医療', 'オープンデータ', '公開データ'), 'kshika'); }
+    if ($OURS) { ks_ours_foot(); }
     echo '</body></html>';
 }
 
@@ -373,8 +342,9 @@ function hours_table($c, $bands) {
 }
 
 function breadcrumb_ld($items) {
+    global $BASE;
     $list = array(); $i = 1;
-    foreach ($items as $name => $url) { $list[] = array('@type' => 'ListItem', 'position' => $i++, 'name' => $name, 'item' => 'https://kurage.exbridge.jp' . $url); }
+    foreach ($items as $name => $url) { $list[] = array('@type' => 'ListItem', 'position' => $i++, 'name' => $name, 'item' => $BASE . $url); }
     return array('@type' => 'BreadcrumbList', 'itemListElement' => $list);
 }
 function crumbs($items) {
@@ -393,7 +363,7 @@ function not_found($msg) {
 
 // ── ルーティング（PATH_INFO でページを決める） ──────────────────
 $path = isset($_SERVER['PATH_INFO']) ? trim($_SERVER['PATH_INFO'], '/') : '';
-$base = 'https://kurage.exbridge.jp' . $SELF;
+$base = $BASE . $SELF;
 
 // サイトマップの lastmod は**データの時点**（2026-06-01 など）。毎回 now を入れない。1970年より前は出さない。
 $LASTMOD = (preg_match('/^\d{4}-\d{2}-\d{2}$/', $META['asof']) && $META['asof'] >= '1970-01-01') ? $META['asof'] : '';
@@ -429,12 +399,12 @@ if ($path === 'sitemap.xml') {
     header('Content-Type: application/xml; charset=utf-8');
     echo '<?xml version="1.0" encoding="UTF-8"?>' . "\n" . '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">';
     foreach (array('/', '/prefs', '/about') as $u) { echo sm_url($base . $u, $LASTMOD, 'monthly'); }
-    foreach ($PREFS as $pp) { echo sm_url('https://kurage.exbridge.jp' . u_pref($pp), $LASTMOD, 'monthly'); }
+    foreach ($PREFS as $pp) { echo sm_url($BASE . u_pref($pp), $LASTMOD, 'monthly'); }
     foreach ($db->query('SELECT DISTINCT pref, city_key FROM clinics ORDER BY pref, city_key') as $r) {
-        echo sm_url('https://kurage.exbridge.jp' . u_city($r['pref'], $r['city_key']), $LASTMOD, 'monthly');
+        echo sm_url($BASE . u_city($r['pref'], $r['city_key']), $LASTMOD, 'monthly');
     }
     foreach ($db->query('SELECT DISTINCT pref, city_key, city FROM clinics WHERE city <> city_key ORDER BY pref, city_key, city') as $r) {
-        echo sm_url('https://kurage.exbridge.jp' . u_city($r['pref'], $r['city_key'], $r['city']), $LASTMOD, 'monthly');
+        echo sm_url($BASE . u_city($r['pref'], $r['city_key'], $r['city']), $LASTMOD, 'monthly');
     }
     echo '</urlset>';
     exit;
@@ -446,7 +416,7 @@ if (preg_match('#^sitemap-(\d+)\.xml$#', $path, $sm)) {
     echo '<?xml version="1.0" encoding="UTF-8"?>' . "\n" . '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">';
     $st = $db->prepare('SELECT id FROM clinics ORDER BY id LIMIT ? OFFSET ?');
     $st->execute(array($SM_PER, $i * $SM_PER));
-    foreach ($st as $r) { echo sm_url('https://kurage.exbridge.jp' . u_clinic($r['id']), $LASTMOD, 'yearly'); }
+    foreach ($st as $r) { echo sm_url($BASE . u_clinic($r['id']), $LASTMOD, 'yearly'); }
     echo '</urlset>';
     exit;
 }
@@ -582,17 +552,7 @@ if (preg_match('#^clinic/(\d{6,20})$#', $path, $m)) {
     echo '<h2 style="margin:0 0 6px">この医院の方へ</h2>';
     echo '<p style="margin:0 0 10px">このページの内容は、医院が都道府県に報告し、厚生労働省の「医療情報ネット」で公表されているデータ（オープンデータ）をもとにしています。'
        . '内容を直すときは、医療情報ネット（医療機能情報提供制度）での報告内容を更新してください。当サイトはオープンデータの更新にあわせて作り直します。</p>';
-    if ($OURS) {
-        $r = 'kshika-clinic';
-        echo '<div class="grid">';
-        echo '<div class="card"><div style="font-size:16px;font-weight:800">掲載・ITのご相談</div><div class="s" style="margin:4px 0 10px">このページについてのご質問や、予約・問診・連絡の手間をシステムで減らしたいご相談を受け付けます（株式会社エクスブリッジ）。</div>'
-           . '<a class="btn" rel="nofollow" href="https://exbridge.jp/contact.php?subject=' . rawurlencode($c['name'] . 'の掲載・ITの相談') . '&amp;ref=' . $r . '-contact#form">相談する</a></div>';
-        echo '<div class="card"><div style="font-size:16px;font-weight:800">AI-IT顧問契約</div><div class="s" style="margin:4px 0 10px">月16時間・税別16万円で、医院の情報システム担当を引き受けます。愛知県内の法人が対象です。</div>'
-           . '<a class="btn" href="https://exbridge.jp/ai-it-komon.html?ref=' . $r . '-komon">AI-IT顧問契約を見る</a></div>';
-        echo '<div class="card"><div style="font-size:16px;font-weight:800">販売代理店募集</div><div class="s" style="margin:4px 0 10px">取引先に当社のAI・業務システムを紹介するだけで報酬が出ます（最大30%）。営業や導入の作業は当社が行います。</div>'
-           . '<a class="btn ghost" href="https://kurage.exbridge.jp/reseller.html?ref=' . $r . '-reseller">販売代理店の条件を見る</a></div>';
-        echo '</div>';
-    }
+    if ($OURS) { ks_ours_clinic($c); }
     echo '</section>';
     foot_html();
     exit;
@@ -689,7 +649,7 @@ if (preg_match('#^city/([^/]+)/([^/]+)(?:/([^/]+))?$#', $path, $m)) {
     $bc = array('トップ' => $SELF . '/', $pref => u_pref($pref), $ck => u_city($pref, $ck));
     if ($ward) { $bc[$ward] = u_city($pref, $ck, $ward); }
     $items = array(); $i = 1;
-    foreach (array_slice($list, 0, 100) as $r) { $items[] = array('@type' => 'ListItem', 'position' => $i++, 'url' => 'https://kurage.exbridge.jp' . u_clinic($r['id']), 'name' => $r['name']); }
+    foreach (array_slice($list, 0, 100) as $r) { $items[] = array('@type' => 'ListItem', 'position' => $i++, 'url' => $BASE . u_clinic($r['id']), 'name' => $r['name']); }
     head_html($title . '｜' . $SITE, $desc, $canon, array(breadcrumb_ld($bc), array('@type' => 'ItemList', 'name' => $place . 'の歯科医院', 'numberOfItems' => $total, 'itemListElement' => $items)));
     crumbs($bc);
     echo '<h1>' . h($place) . 'の歯科医院</h1>';

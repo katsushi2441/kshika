@@ -4,9 +4,9 @@
 
   /usr/bin/python3 scripts/build_db.py               # 座標の無い医院は国土地理院の住所検索で補う（キャッシュあり）
   /usr/bin/python3 scripts/build_db.py --no-geocode  # 住所検索をしない（キャッシュにある分だけ使う）
-  → php/kshika_data/kshika.sqlite
+  → php/kshika_data/kshika.sqlite（配布 ZIP を展開した形では kshika_data/kshika.sqlite）
 
-入力は scripts/fetch.py が /mnt/data/kshika/raw/<時点>/ に落とした ZIP。
+入力は scripts/fetch.py が /mnt/data/kshika/raw/<時点>/（配布版は data/raw/<時点>/）に落とした ZIP。
   03-1_dental_facility_info_<時点>.zip      … 施設票（1医院1行）
   03-2_dental_speciality_hours_<時点>.zip   … 診療科・診療時間票（1医院 × 診療科 × 時間帯1〜3）
 
@@ -44,12 +44,14 @@ import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-RAW = Path(os.environ.get("KSHIKA_RAW_DIR", "/mnt/data/kshika/raw"))
+# 当社の作業場（php/ がある）と、配布 ZIP を展開した形（kshika.php と scripts/ が同じ階層）の両方で動くようにする
+DIST = not (ROOT / "php").is_dir()
+RAW = Path(os.environ.get("KSHIKA_RAW_DIR", str(ROOT / "data" / "raw") if DIST else "/mnt/data/kshika/raw"))
 GEO_CACHE = RAW.parent / "geocode_cache.json"
 MUNI_JS = RAW.parent / "muni.js"
 MUNI_URL = "https://maps.gsi.go.jp/js/muni.js"
 GSI = "https://msearch.gsi.go.jp/address-search/AddressSearch"
-OUT_DIR = ROOT / "php" / "kshika_data"
+OUT_DIR = ROOT / "kshika_data" if DIST else ROOT / "php" / "kshika_data"
 OUT = OUT_DIR / "kshika.sqlite"
 SRC_URL = "https://www.mhlw.go.jp/stf/seisakunitsuite/bunya/kenkou_iryou/iryou/newpage_43373.html"
 LICENSE_URL = "https://www.digital.go.jp/resources/open_data/public_data_license_v1.0"

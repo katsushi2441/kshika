@@ -11,6 +11,7 @@
 
 置き場所:
   /web/kurage_exbridge_jp/kshika.php
+  /web/kurage_exbridge_jp/kshika_ours.php            … 当社の公開先だけの計測・案内（配布 ZIP には入れない）
   /web/kurage_exbridge_jp/kshika_data/kshika.sqlite … .htaccess で直読み禁止
   /web/kurage_exbridge_jp/kshika_data/.htaccess
   /web/kurage_exbridge_jp/images/ogp/kshika.png     … OGP（kshika_data 配下は拒否なので別の場所）
@@ -36,11 +37,13 @@ if "--extra" in sys.argv:
         local, remote = spec.split(":", 1)
         EXTRA.append((local, remote if remote.startswith("/") else f"{REMOTE}/{remote}"))
 
-FILES = [(f"{ROOT}/php/kshika.php", f"{REMOTE}/kshika.php"),
+# kshika_ours.php（当社の公開先だけの計測・案内）を本体より先に置く。配布 ZIP には入れない
+FILES = [(f"{ROOT}/php/kshika_ours.php", f"{REMOTE}/kshika_ours.php"),
+         (f"{ROOT}/php/kshika.php", f"{REMOTE}/kshika.php"),
          (f"{ROOT}/php/kshika_data/.htaccess", f"{REMOTE}/kshika_data/.htaccess"),
          (f"{ROOT}/outputs/kshika_1200x630.png", f"{REMOTE}/images/ogp/kshika.png")]
 if not PHP_ONLY:
-    FILES.insert(1, (f"{ROOT}/php/kshika_data/kshika.sqlite", f"{REMOTE}/kshika_data/kshika.sqlite"))
+    FILES.insert(2, (f"{ROOT}/php/kshika_data/kshika.sqlite", f"{REMOTE}/kshika_data/kshika.sqlite"))
 FILES += EXTRA
 
 

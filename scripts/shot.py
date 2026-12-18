@@ -24,6 +24,8 @@ from pathlib import Path
 
 from playwright.sync_api import sync_playwright
 
+# 当社の計測（simpletrack）に数えないよう、撮影用の UA で名乗る
+UA = "Mozilla/5.0 (KurageCaptureBot) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126 Safari/537.36"
 WIDTHS = (320, 360, 390, 430)
 PAGES = {
     "top": "/",
@@ -46,7 +48,7 @@ def main() -> int:
         # **chrome-profile は絶対に開かない。**使い捨ての空プロファイルで立てる。
         br = pw.chromium.launch(args=["--no-sandbox"])
         for w in WIDTHS:
-            ctx = br.new_context(viewport={"width": w, "height": 900}, device_scale_factor=2)
+            ctx = br.new_context(viewport={"width": w, "height": 900}, device_scale_factor=2, user_agent=UA)
             pg = ctx.new_page()
             for name, path in PAGES.items():
                 pg.goto(base + path, wait_until="load", timeout=30000)
@@ -60,7 +62,7 @@ def main() -> int:
                 elif w == 390:
                     pg.screenshot(path=str(out / f"{name}_390.png"), full_page=True)
             ctx.close()
-        ctx = br.new_context(viewport={"width": 1280, "height": 900}, device_scale_factor=1)
+        ctx = br.new_context(viewport={"width": 1280, "height": 900}, device_scale_factor=1, user_agent=UA)
         pg = ctx.new_page()
         for name, path in PAGES.items():
             pg.goto(base + path, wait_until="load", timeout=30000)

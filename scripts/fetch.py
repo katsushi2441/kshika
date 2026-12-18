@@ -6,7 +6,7 @@
   /usr/bin/python3 scripts/fetch.py --all      # ページに載っている全時点
   /usr/bin/python3 scripts/fetch.py --tp 20251201
 
-置き場所: /mnt/data/kshika/raw/<時点 YYYYMMDD>/
+置き場所: /mnt/data/kshika/raw/<時点 YYYYMMDD>/（配布 ZIP を展開した形では data/raw/<時点>/。KSHIKA_RAW_DIR で変えられる）
   03-1_dental_facility_info_<時点>.zip      … 歯科診療所（施設票）
   03-2_dental_speciality_hours_<時点>.zip   … 歯科診療所（診療科・診療時間票）
   terms.txt                                  … 取得日・URL・利用規約（PDL1.0）の記録
@@ -26,7 +26,9 @@ from pathlib import Path
 
 PAGE = "https://www.mhlw.go.jp/stf/seisakunitsuite/bunya/kenkou_iryou/iryou/newpage_43373.html"
 BASE = "https://www.mhlw.go.jp"
-RAW = Path(os.environ.get("KSHIKA_RAW_DIR", "/mnt/data/kshika/raw"))
+_ROOT = Path(__file__).resolve().parent.parent
+# 配布 ZIP を展開した形（php/ が無い）では、置いた場所の data/raw に落とす
+RAW = Path(os.environ.get("KSHIKA_RAW_DIR", str(_ROOT / "data" / "raw") if not (_ROOT / "php").is_dir() else "/mnt/data/kshika/raw"))
 UA = {"User-Agent": "Mozilla/5.0 (kshika fetch)"}
 PAT = re.compile(r'href="(/content/[^"]*?(03-[12]_dental_[a-z_]+?)_(\d{8})(?:\.csv)?\.zip)"')
 
