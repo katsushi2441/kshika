@@ -461,11 +461,32 @@ if ($path === 'api') {
 }
 
 // ── 医院ページ ─────────────────────────────────────────
-if (preg_match('#^clinic/(\d{6,20})$#', $path, $m)) {
+if (preg_match('#^clinic/([0-9A-Za-z]{6,20})$#', $path, $m)) {
     $st = $db->prepare('SELECT * FROM clinics WHERE id = ?');
     $st->execute(array($m[1]));
     $c = $st->fetch();
-    if (!$c) { not_found('この番号の歯科診療所は、いまの公表データにありません。'); }
+    if (!$c) {
+        // 廃止が告示で確かめられた事業所（data/closed.json → closed 表）。古い SQLite には表が無いので、無ければ素通り
+        $x = false;
+        try { $q = $db->prepare('SELECT * FROM closed WHERE id = ?'); if ($q) { $q->execute(array($m[1])); $x = $q->fetch(); } } catch (Exception $e) { $x = false; }
+        if ($x) {
+            $xt = strtotime($x['closed_on']); $on = date('Y年n月j日', $xt);
+            head_html($x['name'] . '（' . $x['pref'] . $x['city'] . '）は' . $on . 'に廃止されました｜' . $SITE,
+                '「' . $x['name'] . '」（' . $x['pref'] . $x['city'] . '）は' . $on . 'に廃止されました。' . $x['source'] . '。近くの歯科医院を距離順で探せます。',
+                '/clinic/' . $x['id']);
+            echo '<h1>' . h($x['name']) . '</h1><p class="lead"><span class="tag">廃止</span>' . h($x['pref'] . $x['city']) . '</p>';
+            echo '<div class="panel"><p style="margin:0;font-size:18px;font-weight:800">この歯科医院は、' . h($on) . 'に廃止されました。</p>'
+               . '<p class="src" style="margin:8px 0 0">出典: ' . ($x['source_url'] ? '<a href="' . h($x['source_url']) . '" rel="noopener" target="_blank">' . h($x['source']) . '</a>' : h($x['source'])) . '</p></div>';
+            echo '<h2>近くにある歯科医院</h2>';
+            $near = array_slice($x['lat'] === null ? array() : nearby($db, (float)$x['lat'], (float)$x['lon'], 5, '', '', 12), 0, 8);
+            foreach ($near as $r) { clinic_card($r); }
+            if (!$near) { echo '<p class="lead">半径5km以内に、ほかの歯科診療所は公表データにありません。</p>'; }
+            echo '<p><a class="btn ghost" href="' . h(u_city($x['pref'], $x['city_key'], $x['city'])) . '">' . h($x['pref'] . $x['city']) . 'の歯科医院をすべて見る</a></p>';
+            foot_html();
+            exit;
+        }
+        not_found('この番号の歯科診療所は、いまの公表データにありません。');
+    }
     $c = unpack_clinic($c);
     $title = clinic_title($c);
     $desc = clinic_desc($c);

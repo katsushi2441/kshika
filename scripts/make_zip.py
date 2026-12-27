@@ -29,6 +29,7 @@ FILES = [
     (ROOT / "php" / "images" / "kurage-mascot-cutout-300.webp", "images/kurage-mascot-cutout-300.webp"),
     (ROOT / "scripts" / "fetch.py", "scripts/fetch.py"),
     (ROOT / "scripts" / "build_db.py", "scripts/build_db.py"),
+    (ROOT / "data" / "closed.json", "data/closed.json"),
 ]
 
 # 別製品の名前と、当社の公開先だけで使うもの。テキストのファイルに1つでもあれば ZIP を作らない。

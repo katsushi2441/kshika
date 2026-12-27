@@ -215,6 +215,31 @@ def schema(conn: sqlite3.Connection) -> None:
     """)
 
 
+# 廃止が自治体の公報・告示で確かめられた歯科診療所（data/closed.json）。公表データは更新の間があくので、廃止が載るまで遅れる。
+# 告示など公の資料で確かめたものだけを足す（申し出だけでは足さない）。clinics から closed へ移すので、
+# 一覧・検索・サイトマップから外れ、1件のページは「廃止されました」の画面になる（2026-12-28）。
+# 1件の形: {"id": "医療情報ネットの13桁", "closed_on": "2026-10-01", "source": "◯◯県告示第◯号（…）", "source_url": "https://…"}
+CLOSED = Path(__file__).resolve().parent.parent / "data" / "closed.json"
+
+
+def apply_closed(db) -> int:
+    """meta の集計より前に呼ぶ（件数の表示も外したあとの数になる）"""
+    db.execute("DROP TABLE IF EXISTS closed")
+    db.execute("""CREATE TABLE closed (
+      id TEXT PRIMARY KEY, kind TEXT, name TEXT NOT NULL, corp TEXT, pref TEXT, city TEXT, city_key TEXT,
+      lat REAL, lon REAL, closed_on TEXT NOT NULL, source TEXT NOT NULL, source_url TEXT)""")
+    n = 0
+    for c in json.loads(CLOSED.read_text(encoding="utf-8")) if CLOSED.exists() else []:
+        hit = db.execute("INSERT INTO closed SELECT id,'歯科診療所',name,'',pref,city,city_key,lat,lon,?,?,? FROM clinics WHERE id=?",
+                         (c["closed_on"], c["source"], c.get("source_url", ""), c["id"])).rowcount
+        if not hit:
+            print(f"  closed.json の {c} は、いまの公表データに無い")
+        db.execute("DELETE FROM clinics WHERE id=?", (c["id"],))
+        db.execute("DELETE FROM spec_idx WHERE id=?", (c["id"],))
+        n += hit
+    return n
+
+
 def main() -> int:
     tps = sorted(d.name for d in RAW.iterdir() if d.is_dir() and re.fullmatch(r"\d{8}", d.name)) if RAW.exists() else []
     if not tps:
@@ -321,10 +346,12 @@ def main() -> int:
         GEO_CACHE.write_text(json.dumps(cache, ensure_ascii=False), encoding="utf-8")
 
     asof = f"{tp[:4]}-{tp[4:6]}-{tp[6:]}"
+    n_closed = apply_closed(conn)
+    print(f"廃止を確かめて外した歯科診療所 {n_closed}")
     meta = {
         "tp": tp, "asof": asof,
         "asof_label": f"{int(tp[:4])}年{int(tp[4:6])}月{int(tp[6:])}日時点",
-        "clinics": str(n), "source_url": SRC_URL, "license_url": LICENSE_URL,
+        "clinics": str(n - n_closed), "source_url": SRC_URL, "license_url": LICENSE_URL,
         "attribution": "出典: 厚生労働省「医療情報ネットのオープンデータ」（歯科診療所の施設票・診療科・診療時間票）"
                        "をもとに株式会社エクスブリッジが加工して作成",
         "built_at": dt.datetime.now().strftime("%Y-%m-%d %H:%M"),
