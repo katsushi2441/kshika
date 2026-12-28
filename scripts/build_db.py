@@ -203,16 +203,70 @@ def schema(conn: sqlite3.Connection) -> None:
       other_closed TEXT,             -- その他の休診日（GW・お盆など）
       specs TEXT,                    -- 標準の診療科 JSON ["歯科","小児歯科",...]
       specs_free TEXT,               -- 医院が自由に書いた診療科名 JSON
-      hours TEXT);                   -- 診療時間 JSON [{"s":["歯科","小児歯科"],"b":[{"月":"09:00-12:00",...},…時間帯2,3]}]
+      hours TEXT,                    -- 診療時間 JSON（下の行に続く）
+      en_name TEXT,                  -- 医院が届け出た英語表記（ローマ字）。データのまま
+      dmask INTEGER,                 -- 診療する曜日の印（月=1,火=2,…日=64,祝=128）。休みの日に開いている近くの医院を探すのに使う
+      wd_end INTEGER,                -- 平日の診療の終わりの、いちばん遅い時刻（0時からの分）
+      uke TEXT);                     -- 曜日ごとの外来受付の終わり JSON {"月":"18:30",...}
+    -- 診療時間 JSON の形 [{"s":["歯科","小児歯科"],"b":[{"月":"09:00-12:00",...},…時間帯2,3]}]
     CREATE INDEX clinics_city ON clinics(pref, city_key, city);
     CREATE INDEX clinics_geo ON clinics(lat, lon);
+    CREATE INDEX clinics_place ON clinics(pref, city);
     DROP TABLE IF EXISTS spec_idx;
     CREATE TABLE spec_idx (id TEXT NOT NULL, spec TEXT NOT NULL);
     CREATE INDEX spec_idx_s ON spec_idx(spec, id);
     CREATE INDEX spec_idx_id ON spec_idx(id, spec);  -- 都道府県・市区町村ごとの科の件数（無いと東京都で60秒超。実測）
+    DROP TABLE IF EXISTS holidays;
+    CREATE TABLE holidays (d TEXT PRIMARY KEY, name TEXT);  -- 内閣府「国民の祝日」。休診日の暦に使う
     DROP TABLE IF EXISTS meta;
     CREATE TABLE meta (k TEXT PRIMARY KEY, v TEXT);
     """)
+
+
+# ── 休診日の暦・休みの日に開いている医院のための列（2026-12-29）────────────────
+HOLIDAY_URL = "https://www8.cao.go.jp/chosei/shukujitsu/syukujitsu.csv"
+HOLIDAY_CSV = RAW.parent / "syukujitsu.csv"
+
+
+def load_holidays(conn) -> int:
+    """内閣府の「国民の祝日」CSV（cp932）。取れなければ前に取った写しを使う。"""
+    try:
+        with urllib.request.urlopen(urllib.request.Request(HOLIDAY_URL, headers=UA), timeout=30) as r:
+            raw = r.read()
+        if b"," in raw:
+            HOLIDAY_CSV.write_bytes(raw)
+    except Exception as e:
+        print(f"  ! 祝日の表を取れなかった（{e}）。前の写しを使う")
+    if not HOLIDAY_CSV.exists():
+        return 0
+    rows = []
+    for ln in HOLIDAY_CSV.read_bytes().decode("cp932").splitlines()[1:]:
+        m = re.match(r"(\d{4})/(\d{1,2})/(\d{1,2}),(.+)", ln.strip())
+        if m:
+            rows.append((f"{int(m[1]):04d}-{int(m[2]):02d}-{int(m[3]):02d}", m[4].strip()))
+    conn.executemany("INSERT OR REPLACE INTO holidays VALUES (?,?)", rows)
+    return len(rows)
+
+
+def to_min(t: str):
+    m = re.match(r"^(\d{1,2}):(\d{2})$", (t or "").strip())
+    return int(m[1]) * 60 + int(m[2]) if m else None
+
+
+def day_cols(open_days: dict, hol: str, bands: list[dict]) -> tuple[int, object]:
+    """(診療する曜日の印, 平日のいちばん遅い終わり)。毎週休診と届けた曜日は、時間の記載があっても休みにする。"""
+    mask = 0
+    for j, d in enumerate(DAYS):
+        has = any(b.get(d) and b[d].split("-")[0] for b in bands)
+        if d == "祝":
+            ok = hol == "1" or (has and hol != "0")
+        else:
+            ok = (open_days.get(d) == 1 or has) and open_days.get(d) != 0
+        if ok:
+            mask |= 1 << j
+    ends = [to_min(b[d].split("-")[-1]) for b in bands for d in DAYS[:5] if b.get(d) and (mask >> DAYS.index(d)) & 1]
+    ends = [e for e in ends if e is not None]
+    return mask, (max(ends) if ends else None)
 
 
 # 廃止が自治体の公報・告示で確かめられた歯科診療所（data/closed.json）。公表データは更新の間があくので、廃止が載るまで遅れる。
@@ -258,6 +312,7 @@ def main() -> int:
     specs: dict[str, list[str]] = {}
     free: dict[str, list[str]] = {}
     hours: dict[str, dict[str, list[dict]]] = {}
+    uke: dict[str, dict[str, str]] = {}
     for r in S:
         i = r["ID"]
         code = r["診療科目コード"].strip()
@@ -269,6 +324,10 @@ def main() -> int:
         elif nm and nm not in SPEC_SKIP and nm not in STD_SPECS.values():
             if nm not in free.setdefault(i, []):
                 free[i].append(nm)
+        for d in DAYS:
+            ue = r[f"{d}_外来受付終了時間"].strip()
+            if to_min(ue) is not None and (to_min(ue) or 0) > (to_min(uke.setdefault(i, {}).get(d, "")) or -1):
+                uke[i][d] = ue
         band = {}
         for d in DAYS:
             a, b = r[f"{d}_診療開始時間"].strip(), r[f"{d}_診療終了時間"].strip()
@@ -331,20 +390,25 @@ def main() -> int:
                 nth[f"第{w}週"] = closed
         hol = r["祝日に休診"].strip()
         formal = clean(r["正式名称"])
-        conn.execute("INSERT INTO clinics VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", (
+        all_bands = [b for bl in hours.get(i, {}).values() for b in bl]
+        mask, wd_end = day_cols(open_days, hol, all_bands)
+        conn.execute("INSERT INTO clinics VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", (
             i, display_name(formal), formal, clean(r["正式名称（フリガナ）"]), clean(r["略称"]),
             pref, city, city_key, mcode, addr, r["案内用ホームページアドレス"].strip(),
             lat, lon, src,
             json.dumps(open_days, ensure_ascii=False, separators=(",", ":")), json.dumps(nth, ensure_ascii=False) if nth else None,
             int(hol) if hol in ("0", "1") else None, clean(r["その他の休診日（gw、お盆等）"]),
             json.dumps(specs.get(i, []), ensure_ascii=False), json.dumps(free.get(i, []), ensure_ascii=False),
-            json.dumps(hours_groups(hours.get(i, {})), ensure_ascii=False, separators=(",", ":"))))
+            json.dumps(hours_groups(hours.get(i, {})), ensure_ascii=False, separators=(",", ":")),
+            clean(r["英語表記（ローマ字表記）"]) or None, mask, wd_end,
+            json.dumps(uke[i], ensure_ascii=False, separators=(",", ":")) if uke.get(i) else None))
         for s in specs.get(i, []):
             conn.execute("INSERT INTO spec_idx VALUES (?,?)", (i, s))
         n += 1
     if do_geo:
         GEO_CACHE.write_text(json.dumps(cache, ensure_ascii=False), encoding="utf-8")
 
+    print(f"祝日の表 {load_holidays(conn)}日")
     asof = f"{tp[:4]}-{tp[4:6]}-{tp[6:]}"
     n_closed = apply_closed(conn)
     print(f"廃止を確かめて外した歯科診療所 {n_closed}")

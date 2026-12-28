@@ -237,6 +237,7 @@ function head_html($title, $desc, $canon, $ld_extra = null) {
        . '.tscroll{overflow-x:auto}table.t{width:100%;border-collapse:collapse;font-size:14px}'
        . 'table.t th,table.t td{border-bottom:1px solid var(--line);padding:8px 10px;text-align:left;vertical-align:top}'
        . 'table.t th{color:var(--mut);font-size:12px}td.n,th.n{text-align:right;font-variant-numeric:tabular-nums}td.off{color:#b4452f;font-weight:700}'
+       . 'table.cal td{text-align:center;padding:6px 4px;min-width:44px}table.cal th{text-align:center}.cal .c-d{display:block;font-weight:700}.cal .c-h{display:block;font-size:10px;color:var(--mut)}.cal .c-s{display:block;font-size:12px}.cal .c-off{background:#fbeeea;color:#b4452f}.cal .c-on .c-s{color:var(--teal)}.cal .c-past{opacity:.4}.cal .c-today{outline:2px solid var(--teal)}'
        . '.off{border:1px solid var(--line);border-radius:12px;padding:14px;background:#fff;margin:10px 0}'
        . '.off .nm{font-weight:700;font-size:17px;line-height:1.5}.off .meta{font-size:13.5px;color:var(--mut);margin-top:4px}'
        . '.tag{display:inline-block;font-size:12px;font-weight:700;border-radius:999px;padding:2px 10px;border:1px solid var(--line);background:var(--bg);color:var(--mut);margin:0 6px 4px 0}'
@@ -339,6 +340,196 @@ function hours_table($c, $bands) {
         echo '<tr><th>' . h($label) . '</th><td>' . ($ts ? h(implode('　', array_map(function ($t) { return str_replace('-', '〜', $t); }, $ts))) : '記載なし') . '</td></tr>';
     }
     echo '</tbody></table></div>';
+}
+
+// ── 医院ページの、当社にしか無い情報（2026-12-29）──────────────────────
+// 休診日の暦・平日の夜と土日祝の地域での位置・この医院の休みの日に開いている近くの歯科・英語の表記。
+// すべて医療情報ネットの届出（曜日ごとの時間・受付・決まった週の休診・祝日・その他の休診日）から作る。順位づけ・おすすめはしない。
+
+/** その曜日（月〜日・祝）に診療すると届けているか。dmask は build_db.py が作る（月=1 … 日=64・祝=128）。 */
+function ks_open_on($c, $d) {
+    global $DAYS;
+    $j = array_search($d, $DAYS, true);
+    return $j !== false && isset($c['dmask']) && ((int)$c['dmask'] & (1 << $j)) > 0;
+}
+/** その曜日の診療時間（全部の科をまとめ、重なりは1つに）。 */
+function ks_day_hours($c, $d) {
+    $ts = array();
+    foreach ($c['hours'] as $g) { foreach ($g['b'] as $b) { if (!empty($b[$d]) && !in_array($b[$d], $ts, true)) { $ts[] = $b[$d]; } } }
+    sort($ts);
+    return $ts;
+}
+function ks_min($m) { return sprintf('%d:%02d', intdiv((int)$m, 60), (int)$m % 60); }
+function ks_uke($c) { return !empty($c['uke']) ? (is_array($c['uke']) ? $c['uke'] : (json_decode($c['uke'], true) ?: array())) : array(); }
+
+/** 「その他の休診日」の欄が、日付だけ（「01月01日，01月02日」「12月30日～1月3日」）で書かれているときだけ、月日の一覧にする。
+ *  「GW」「お盆」「カレンダー通り」のような言葉が混ざるものは読まない（暦に入れず、文のまま出す）。 */
+function ks_other_dates($t) {
+    $t = trim(mb_convert_kana((string)$t, 'as', 'UTF-8'));
+    if ($t === '') { return array(); }
+    $tok = '(\d{1,2})月(\d{1,2})日(?:\s*[～〜~\-ー]\s*(?:(\d{1,2})月)?(\d{1,2})日)?';
+    if (preg_replace('/' . $tok . '|[\s,、，・]+/u', '', $t) !== '') { return null; }
+    preg_match_all('/' . $tok . '/u', $t, $mm, PREG_SET_ORDER);
+    $out = array();
+    foreach ($mm as $x) {
+        $m1 = (int)$x[1]; $d1 = (int)$x[2];
+        if (!checkdate($m1, $d1, 2028)) { return null; }
+        if (!isset($x[4]) || $x[4] === '') { $out[sprintf('%02d-%02d', $m1, $d1)] = 1; continue; }
+        $m2 = ($x[3] !== '') ? (int)$x[3] : $m1; $d2 = (int)$x[4];
+        if (!checkdate($m2, $d2, 2028)) { return null; }
+        $a = mktime(12, 0, 0, $m1, $d1, 2027); $b = mktime(12, 0, 0, $m2, $d2, 2027);
+        if ($b < $a) { $b = mktime(12, 0, 0, $m2, $d2, 2028); }
+        if ($b - $a > 40 * 86400) { return null; }
+        for ($t2 = $a; $t2 <= $b; $t2 += 86400) { $out[date('m-d', $t2)] = 1; }
+    }
+    return $out;
+}
+
+/** 休診日の暦（今週の月曜から5週）。 */
+function ks_calendar($db, $c) {
+    global $DAYS;
+    if (empty($c['dmask'])) { return; }
+    $tz = new DateTimeZone('Asia/Tokyo');
+    $today = new DateTime('today', $tz);
+    $start = clone $today; $start->modify('-' . ((int)$today->format('N') - 1) . ' days');
+    $end = clone $start; $end->modify('+34 days');
+    $hol = array();
+    try {
+        $st = $db->prepare('SELECT d, name FROM holidays WHERE d BETWEEN ? AND ?');
+        $st->execute(array($start->format('Y-m-d'), $end->format('Y-m-d')));
+        foreach ($st as $r) { $hol[$r['d']] = $r['name']; }
+    } catch (Exception $e) { return; }
+    $other = ks_other_dates($c['other_closed']);
+    echo '<h2>' . h($start->format('n月j日')) . 'から5週間の休診日</h2>';
+    echo '<p class="lead">届け出ている毎週の休診・決まった週の休診（第◯週）・祝日' . ($other ? '・その他の休診日' : '') . 'を、日付に直しました。</p>';
+    echo '<div class="tscroll"><table class="t cal"><thead><tr>';
+    foreach (array_slice($DAYS, 0, 7) as $d) { echo '<th>' . h($d) . '</th>'; }
+    echo '</tr></thead><tbody>';
+    $cur = clone $start; $unknown_hol = false; $unknown_ny = false;
+    for ($w = 0; $w < 5; $w++) {
+        echo '<tr>';
+        for ($i = 0; $i < 7; $i++) {
+            $d = $DAYS[$i]; $ymd = $cur->format('Y-m-d'); $md = $cur->format('m-d');
+            $nth = '第' . (intdiv((int)$cur->format('j') - 1, 7) + 1) . '週';
+            $note = '';
+            if ($other && isset($other[$md])) { $s = 'off'; $note = '休診'; }
+            elseif (isset($hol[$ymd])) {
+                if ($c['holiday_open'] !== null && (int)$c['holiday_open'] === 0) { $s = 'off'; $note = '休診'; }
+                elseif (ks_open_on($c, '祝')) { $s = 'on'; $note = '診療'; }
+                else { $s = 'unk'; $note = '？'; $unknown_hol = true; }
+            }
+            elseif (!empty($c['nth_closed'][$nth]) && in_array($d, $c['nth_closed'][$nth], true)) { $s = 'off'; $note = '休診'; }
+            elseif (ks_open_on($c, $d)) { $s = 'on'; $note = '診療'; }
+            elseif (isset($c['open_days'][$d]) && $c['open_days'][$d] === 0) { $s = 'off'; $note = '休診'; }
+            else { $s = 'unk'; $note = '—'; }
+            if ($s === 'on' && !$other && ($md >= '12-29' || $md <= '01-03')) { $s = 'unk'; $note = '？'; $unknown_ny = true; }
+            $past = $cur < $today;
+            echo '<td class="c-' . $s . ($past ? ' c-past' : '') . ($ymd === $today->format('Y-m-d') ? ' c-today' : '') . '"><span class="c-d">' . h($cur->format('n/j')) . '</span>'
+               . (isset($hol[$ymd]) ? '<span class="c-h">' . h($hol[$ymd]) . '</span>' : '') . '<span class="c-s">' . h($note) . '</span></td>';
+            $cur->modify('+1 day');
+        }
+        echo '</tr>';
+    }
+    echo '</tbody></table></div>';
+    $msg = array();
+    if ($unknown_hol) { $msg[] = '「？」は、祝日に診療するかどうかの届出が無い日です。'; }
+    if ($unknown_ny) { $msg[] = '年末年始（12/29〜1/3）は、休診の日付の届出が無いため「？」にしています。'; }
+    if ($c['other_closed'] && $other === null) { $msg[] = 'その他の休診日（' . $c['other_closed'] . '）は、日付が決まっていないため暦に入れていません。'; }
+    $msg[] = '年末年始・臨時の休診は変わることがあります。受診の前に医院へご確認ください。';
+    echo '<p class="src">' . h(implode('', $msg)) . '</p>';
+}
+
+/** 市区町村（政令市は区）の中で、平日の夜・土日祝に診療している医院の数と並べる。 */
+function ks_compare($db, $c) {
+    if (empty($c['dmask'])) { return; }
+    try {
+        $st = $db->prepare('SELECT count(*) n, sum(wd_end >= 1140) late, sum((dmask & 32) > 0) sat, sum((dmask & 64) > 0) sun, sum((dmask & 128) > 0) hol FROM clinics WHERE pref=? AND city=?');
+        $st->execute(array($c['pref'], $c['city']));
+        $a = $st->fetch();
+    } catch (Exception $e) { return; }
+    if (!$a || (int)$a['n'] < 2) { return; }
+    $place = $c['pref'] . $c['city'];
+    $uke = ks_uke($c); $ul = null;
+    foreach (array('月', '火', '水', '木', '金') as $d) { if (isset($uke[$d]) && ks_open_on($c, $d) && preg_match('/^(\d{1,2}):(\d{2})$/', $uke[$d], $m)) { $v = (int)$m[1] * 60 + (int)$m[2]; if ($ul === null || $v > $ul) { $ul = $v; } } }
+    $wd = ($c['wd_end'] !== null && $c['wd_end'] !== '') ? 'いちばん遅い日で ' . ks_min($c['wd_end']) . 'まで' . ($ul !== null ? '（受付は ' . ks_min($ul) . 'まで）' : '') : '記載なし';
+    $day = function ($d) use ($c) {
+        if (ks_open_on($c, $d)) { $ts = ks_day_hours($c, $d); return '診療' . ($ts ? '　' . str_replace('-', '〜', implode('　', $ts)) : ''); }
+        if ($d === '祝') { return ($c['holiday_open'] !== null && (int)$c['holiday_open'] === 0) ? '休診' : '記載なし'; }
+        return (isset($c['open_days'][$d]) && $c['open_days'][$d] === 0) ? '休診' : '記載なし';
+    };
+    echo '<h2>' . h($place) . 'の歯科医院の中で</h2>';
+    echo '<p class="lead">仕事や学校のあとに行けるか、土日祝に行けるかを、' . h($place) . 'の歯科医院（' . n($a['n']) . '院）の届出と並べました。</p>';
+    echo '<div class="tscroll"><table class="t"><thead><tr><th></th><th>この医院</th><th>' . h($place) . '</th></tr></thead><tbody>';
+    echo '<tr><th>平日の診療の終わり</th><td>' . h($wd) . '</td><td>19時以降まで診療している日がある ' . n($a['late']) . '院</td></tr>';
+    echo '<tr><th>土曜</th><td>' . h($day('土')) . '</td><td>土曜に診療 ' . n($a['sat']) . '院</td></tr>';
+    echo '<tr><th>日曜</th><td>' . h($day('日')) . '</td><td>日曜に診療 ' . n($a['sun']) . '院</td></tr>';
+    echo '<tr><th>祝日</th><td>' . h($day('祝')) . '</td><td>祝日に診療 ' . n($a['hol']) . '院</td></tr>';
+    echo '</tbody></table></div><p class="src">医院が医療情報ネットに届け出た時間です。決まった週の休診（第◯週）は、この表には入れていません。</p>';
+}
+
+/** この医院が休みの曜日に、診療している近くの歯科（距離の近い順・5km以内・各3院）。 */
+function ks_alt_open($db, $c) {
+    global $DAYS;
+    if (empty($c['dmask']) || $c['lat'] === null) { return; }
+    $closed = array();
+    foreach ($DAYS as $d) { if (!ks_open_on($c, $d)) { $closed[] = $d; } }
+    if (!$closed) { return; }
+    $lat = (float)$c['lat']; $lon = (float)$c['lon']; $km = 5;
+    $dlat = $km / 111.0; $dlon = $km / (111.0 * max(cos($lat * M_PI / 180), 0.01));
+    $blocks = array();
+    foreach (array_slice($closed, 0, 4) as $d) {
+        $bit = 1 << array_search($d, $DAYS, true);
+        try {
+            $st = $db->prepare('SELECT * FROM clinics WHERE lat BETWEEN ? AND ? AND lon BETWEEN ? AND ? AND (dmask & ?) > 0 AND id <> ?');
+            $st->execute(array($lat - $dlat, $lat + $dlat, $lon - $dlon, $lon + $dlon, $bit, $c['id']));
+        } catch (Exception $e) { return; }
+        $rows = array();
+        foreach ($st as $r) { $dist = hav($lat, $lon, (float)$r['lat'], (float)$r['lon']); if ($dist <= $km) { $r['km'] = $dist; $rows[] = $r; } }
+        usort($rows, function ($a, $b) { return $a['km'] < $b['km'] ? -1 : ($a['km'] > $b['km'] ? 1 : 0); });
+        $blocks[$d] = array_map('unpack_clinic', array_slice($rows, 0, 3));
+    }
+    $any = false; foreach ($blocks as $v) { if ($v) { $any = true; } }
+    if (!$any) { return; }
+    echo '<h2>この医院が休みの日に、診療している近くの歯科</h2>';
+    echo '<p class="lead">この医院が休診の曜日に診療している歯科を、5km以内で距離の近い順に出しています（おすすめの順ではありません）。</p>';
+    foreach ($blocks as $d => $rows) {
+        $label = $d === '祝' ? '祝日' : $d . '曜';
+        echo '<h3>' . h($label) . '（この医院は' . (ks_open_on($c, $d) ? '診療' : ((($d === '祝' && $c['holiday_open'] !== null && (int)$c['holiday_open'] === 0) || ($d !== '祝' && isset($c['open_days'][$d]) && $c['open_days'][$d] === 0)) ? '休診' : '診療の届出なし')) . '）</h3>';
+        if (!$rows) { echo '<p class="src">5km以内に、' . h($label) . 'に診療している歯科は公表データにありません。</p>'; continue; }
+        echo '<ul style="padding-left:20px;margin:0 0 8px">';
+        foreach ($rows as $r) {
+            $ts = ks_day_hours($r, $d);
+            $u = ks_uke($r);
+            echo '<li><a href="' . h(u_clinic($r['id'])) . '">' . h($r['name']) . '</a>　' . h(number_format($r['km'], 1)) . ' km'
+               . ($ts ? '　<span class="src">' . h($label . ' ' . str_replace('-', '〜', implode('　', $ts))) . (isset($u[$d]) ? h('（受付は' . $u[$d] . 'まで）') : '') . '</span>' : '') . '</li>';
+        }
+        echo '</ul>';
+    }
+    echo '<p class="src">各医院が医療情報ネットに届け出た曜日と時間です。決まった週の休診・臨時の休診があるので、行く前に医院へご確認ください。</p>';
+}
+
+/** 英語の表記（医院が届け出たローマ字）と、診療日の英語の案内。 */
+function ks_english($c) {
+    global $DAYS, $META;
+    if (empty($c['en_name'])) { return; }
+    $en = array('月' => 'Mon', '火' => 'Tue', '水' => 'Wed', '木' => 'Thu', '金' => 'Fri', '土' => 'Sat', '日' => 'Sun');
+    $open = array(); $closed = array(); $lines = array();
+    foreach ($en as $d => $e) {
+        if (ks_open_on($c, $d)) { $open[] = $e; $ts = ks_day_hours($c, $d); if ($ts) { $lines[] = $e . ' ' . implode(', ', $ts); } }
+        elseif (isset($c['open_days'][$d]) && $c['open_days'][$d] === 0) { $closed[] = $e; }
+    }
+    if ($c['holiday_open'] !== null && (int)$c['holiday_open'] === 0) { $closed[] = 'national holidays'; }
+    $nthen = array();
+    foreach ((array)$c['nth_closed'] as $w => $ds) { foreach ($ds as $d) { $nthen[$en[$d]][] = (int)preg_replace('/\D/', '', $w); } }
+    $ord = function ($k) { return $k . ($k === 1 ? 'st' : ($k === 2 ? 'nd' : ($k === 3 ? 'rd' : 'th'))); };
+    $nt = array();
+    foreach ($nthen as $e => $ws) { if (count($ws) < 5) { $nt[] = 'the ' . implode(' and ', array_map($ord, $ws)) . ' ' . $e . ' of the month'; } }
+    echo '<h2>English</h2><div class="panel" lang="en"><p style="margin:0"><strong>' . h($c['en_name']) . '</strong>　(' . h($c['name']) . ')</p>';
+    echo '<p style="margin:6px 0 0">Dental clinic in ' . h($c['pref'] . $c['city']) . ', Japan.</p>';
+    if ($open) { echo '<p style="margin:6px 0 0">Open: ' . h(implode(', ', $open)) . ($closed ? '　/　Closed: ' . h(implode(', ', $closed)) : '') . '</p>'; }
+    if ($nt) { echo '<p style="margin:6px 0 0">Also closed on ' . h(implode(', ', $nt)) . '.</p>'; }
+    if ($lines) { echo '<p style="margin:6px 0 0">Hours: ' . h(implode(' / ', $lines)) . '</p>'; }
+    echo '<p class="src" style="margin:8px 0 0">The name is the romanized name registered by the clinic. Hours are from the Medical Information Net open data (Ministry of Health, Labour and Welfare). Please contact the clinic before visiting.</p></div>';
 }
 
 function breadcrumb_ld($items) {
@@ -543,6 +734,8 @@ if (preg_match('#^clinic/([0-9A-Za-z]{6,20})$#', $path, $m)) {
     if ($nt) { echo '<p style="margin:12px 0 0">決まった週の休診: ' . h($nt) . '</p>'; }
     if ($c['other_closed']) { echo '<p style="margin:8px 0 0">その他の休診日: ' . h($c['other_closed']) . '</p>'; }
     echo '<p class="src" style="margin:10px 0 0">' . h($ASOF) . 'に医療情報ネットへ報告されている時間です。祝日・年末年始・臨時の休診は変わることがあるので、受診の前に医院へご確認ください。</p></div>';
+    ks_calendar($db, $c);
+    ks_compare($db, $c);
 
     echo '<h2>場所</h2><div class="panel"><p style="margin:0">' . h($c['addr']) . '</p>';
     if ($c['lat'] !== null) {
@@ -551,6 +744,7 @@ if (preg_match('#^clinic/([0-9A-Za-z]{6,20})$#', $path, $m)) {
     }
     echo '</div>';
 
+    ks_alt_open($db, $c);
     // 近くのほかの歯科（距離順。順位づけではない）
     echo '<h2>近くのほかの歯科</h2>';
     $shown = 0;
@@ -568,6 +762,8 @@ if (preg_match('#^clinic/([0-9A-Za-z]{6,20})$#', $path, $m)) {
     if (!$shown) { echo '<p class="lead">近くに、ほかの歯科診療所は公表データにありません。</p>'; }
     echo '<p class="src">距離の近い順に並べています。おすすめの順ではありません。</p>';
     echo '<p><a class="btn ghost" href="' . h(u_city($c['pref'], $c['city_key'], $c['city'])) . '">' . h($c['pref'] . $c['city']) . 'の歯科医院をすべて見る</a></p>';
+
+    ks_english($c);
 
     echo '<section id="for-clinic" class="panel" style="border:2px solid var(--teal);background:#f3fbfa">';
     echo '<h2 style="margin:0 0 6px">この医院の方へ</h2>';
